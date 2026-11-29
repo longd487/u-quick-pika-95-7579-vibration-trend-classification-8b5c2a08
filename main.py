@@ -45,6 +45,20 @@ def upper_median(values):
     return median(s[len(s) // 2:])
 
 
+def safe_log10(x):
+    """log10 with a floor for non-positive / non-finite inputs.
+
+    A non-positive value can only reach here if an upstream step passed
+    through a corrupt sample; returning log10(1e-12) keeps the pipeline
+    deterministic instead of raising ValueError inside math.log10.
+    1e-12 sits far below any plausible vibration amplitude, so it
+    behaves as a floor reading, never as signal.
+    """
+    if not (isinstance(x, (int, float)) and math.isfinite(x) and x > 0):
+        return math.log10(1e-12)
+    return math.log10(x)
+
+
 def remove_glitches(t, v):
     n = len(v)
     out = list(v)
@@ -89,8 +103,21 @@ def classify(t, v):
     order = sorted(range(n), key=lambda i: t[i])
     t = [t[i] for i in order]
     v = [v[i] for i in order]
-    v = [x if (isinstance(x, (int, float)) and math.isfinite(x) and x > 0)
-         else 1e-9 for x in v]
+    # Drop readings with a non-finite timestamp or a non-finite /
+    # non-positive value instead of substituting a floor value: a NaN,
+    # inf, zero or negative sample carries no level information, and
+    # substituting 1e-9 would inject log10(1e-9) = -9 outliers into the
+    # Q75 level windows.  Dropped samples are treated as missing data;
+    # the count-based windows simply use the nearest surviving readings.
+    pairs = [(ti, xi) for ti, xi in zip(t, v)
+             if isinstance(ti, (int, float)) and math.isfinite(ti)
+             and isinstance(xi, (int, float)) and math.isfinite(xi)
+             and xi > 0]
+    if len(pairs) < 4:
+        return "insufficient_data", None
+    t = [p[0] for p in pairs]
+    v = [p[1] for p in pairs]
+    n = len(t)
 
     up = upper_median(v)
     act_hi = [i for i in range(n) if v[i] > 0.15 * up]
@@ -103,7 +130,7 @@ def classify(t, v):
     ai = act_hi
     ta = [t[i] for i in ai]
     va = remove_glitches(ta, [v[i] for i in ai])
-    ya = [math.log10(x) for x in va]
+    ya = [safe_log10(x) for x in va]
     m = len(ta)
     lvl = upper_level(ya)
     lvl_fast = upper_level(ya, half_count=2, q=0.75)
